@@ -59,6 +59,24 @@ class ProtocolTest {
             assertTrue(released)
         }
     }
+    @Test fun reviewPagingStopsAtEnds() {
+        assertEquals(1, pageTarget(0,1,3))
+        assertEquals(0, pageTarget(1,-1,3))
+        assertNull(pageTarget(0,-1,3))
+        assertNull(pageTarget(2,1,3))
+        assertNull(pageTarget(0,1,1))
+        assertNull(pageTarget(0,-1,1))
+        assertNull(pageTarget(-1,1,3))
+        assertNull(pageTarget(0,1,0))
+    }
+
+    @Test fun gpsDmsFormatsExifRationals() {
+        assertEquals("33/1,13/1,509304/10000", gpsDms(33.230814))
+        assertEquals("84/1,52/1,225479/10000", gpsDms(-84.87293))
+        assertEquals("0/1,0/1,0/10000", gpsDms(0.0))
+        assertEquals("180/1,0/1,0/10000", gpsDms(-180.0))
+    }
+
     @Test fun lostResponseDoesNotReplay() {
         var count=0
         var released=false

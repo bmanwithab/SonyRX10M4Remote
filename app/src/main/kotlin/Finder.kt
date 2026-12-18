@@ -16,9 +16,13 @@ class Finder(context: Context) : ImageView(context) {
     private var sampled=0L
     var review = false
     var focus: ((Float, Float) -> Unit)? = null
+    var onPage: ((Int) -> Unit)? = null
     private var zoom = 1f
     private var dx = 0f
     private var dy = 0f
+    private var downX = 0f
+    private var downY = 0f
+    private var swiping = false
     private var target: PointF? = null
     private val scale = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScale(detector: ScaleGestureDetector): Boolean {
@@ -61,7 +65,21 @@ class Finder(context: Context) : ImageView(context) {
         }
     })
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (review) scale.onTouchEvent(event)
+        if (review) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.x; downY = event.y
+                    swiping = zoom <= 1.001f
+                }
+                MotionEvent.ACTION_POINTER_DOWN -> swiping = false
+                MotionEvent.ACTION_UP -> if (swiping && zoom <= 1.001f) {
+                    val dx = event.x - downX
+                    val dy = event.y - downY
+                    if (abs(dx) > 60 * d && abs(dx) > abs(dy) * 1.5f) onPage?.invoke(if (dx < 0) 1 else -1)
+                }
+            }
+            scale.onTouchEvent(event)
+        }
         taps.onTouchEvent(event)
         return true
     }

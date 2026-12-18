@@ -1,12 +1,15 @@
 package io.howardtechworks.rx10
 
+import android.Manifest
 import android.app.*
 import android.content.*
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.*
 import android.graphics.drawable.GradientDrawable
 import android.os.*
 import android.provider.Settings
+import android.util.LruCache
 import android.view.*
 import android.widget.*
 import java.io.*
@@ -33,6 +36,11 @@ class MainActivity : Activity() {
     @Volatile private var remaining = 0
     private var seconds = 5
     private var reviewFile: File? = null
+    private var reviewFiles: List<File> = emptyList()
+    private var pageToken = 0
+    private val previews = object : LruCache<File, Bitmap>(64 * 1024 * 1024) {
+        override fun sizeOf(key: File, value: Bitmap) = value.byteCount
+    }
     private var dimensions = ""
     private var preview: Bitmap? = null
     private var live: Bitmap? = null
@@ -83,6 +91,9 @@ class MainActivity : Activity() {
         onBackInvokedDispatcher.registerOnBackInvokedCallback(0) {
             if (reviewing) closeReview() else moveTaskToBack(true)
         }
+        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED &&
+            checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED)
+            requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), 1)
         render()
         updateThumb()
     }
@@ -193,6 +204,7 @@ class MainActivity : Activity() {
             locking=focusing
             setBackgroundColor(Color.BLACK)
             setImageBitmap(if(review) preview else live)
+            if (review) onPage={ delta->page(delta) }
             if ("setTouchAFPosition" in methods && idle) focus={x,y->command("setTouchAFPosition",x,y)}
         }
         frame.addView(finder,FrameLayout.LayoutParams(fill,fill))
@@ -212,7 +224,9 @@ class MainActivity : Activity() {
         val file=reviewFile
         if(reviewing && file!=null) {
             val saved=photos.stored(file)
-            controls.slot(label("JPEG    $dimensions",13),32)
+            val position=reviewFiles.indexOf(file)
+            val caption=if(position>=0) "${position+1} / ${reviewFiles.size}    ·    JPEG  $dimensions" else "JPEG    $dimensions"
+            controls.slot(label(if(reviewFiles.size>1) "$caption    ·    Swipe" else caption,13),32)
             controls.slot(button(if(saved==null) "Save to phone" else "Open saved photo",true){
                 if(saved==null) save(file) else runCatching {
                     startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(saved,"image/jpeg").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
@@ -558,13 +572,42 @@ class MainActivity : Activity() {
     private fun showPhoto(file: File, bitmap: Bitmap) {
         reviewing = true
         reviewFile = file
+        reviewFiles = photos.list().let { if (file in it) it else listOf(file) + it }
         val info = photos.bounds(file)
         dimensions = "${info.outWidth} × ${info.outHeight}"
         preview = bitmap
-        message(if (photos.stored(file) != null) "Saved  ·  Pictures/RX10 IV" else "Pinch or double-tap to inspect")
+        previews.put(file, bitmap)
+        message(if (photos.stored(file) != null) "Saved  ·  Pictures/RX10 IV" else "Swipe for more  ·  Pinch to zoom")
         render()
+        val index = reviewFiles.indexOf(file)
+        preload(index - 1)
+        preload(index + 1)
+    }
+    private fun preload(index: Int) {
+        val file = reviewFiles.getOrNull(index) ?: return
+        if (previews.get(file) != null) return
+        disk.execute {
+            val bitmap = runCatching { photos.decode(file, 3072) }.getOrNull() ?: return@execute
+            mainHandler.post { if (!isDestroyed) previews.put(file, bitmap) }
+        }
+    }
+    private fun page(delta: Int) {
+        val from = reviewFile ?: return
+        val target = pageTarget(reviewFiles.indexOf(from), delta, reviewFiles.size) ?: return
+        val file = reviewFiles[target]
+        val token = ++pageToken
+        previews.get(file)?.let { if (reviewing && reviewFile == from) showPhoto(file, it); return }
+        disk.execute {
+            val bitmap = runCatching { photos.decode(file, 3072) }.getOrNull()
+            mainHandler.post {
+                if (isDestroyed || token != pageToken || !reviewing || reviewFile != from) return@post
+                if (bitmap != null) showPhoto(file, bitmap) else toast("Photo unavailable")
+            }
+        }
     }
     private fun closeReview() {
+        reviewFiles = emptyList()
+        pageToken++
         reviewing = false
         reviewFile = null
         preview = null
@@ -575,12 +618,13 @@ class MainActivity : Activity() {
     private fun save(file: File) {
         if (reviewFile == file) message("Saving…")
         disk.execute {
-            val result = runCatching { photos.save(file) }
+            val fix = runCatching { phoneLocation(applicationContext) }.getOrNull()
+            val result = runCatching { photos.save(file, fix) }
             mainHandler.post {
                 if (isDestroyed) return@post
                 if (result.isFailure) toast("Couldn’t save JPEG. Check phone storage.")
                 if (reviewFile == file) {
-                    message(if (result.isSuccess) "Saved  ·  Pictures/RX10 IV" else "Save failed · Tap to retry")
+                    message(if (result.isSuccess) "Saved  ·  Pictures/RX10 IV" + if (fix != null) "  ·  GPS" else "  ·  No GPS fix" else "Save failed · Tap to retry")
                     render()
                 }
             }
@@ -639,7 +683,7 @@ class MainActivity : Activity() {
         toggle("watch","Watch camera shutter events")
         toggle("grid","Rule of thirds")
         toggle("hist","Live histogram")
-        body.slot(label("Transfer · $transfer\nReview shows the actual JPEG dimensions.",12,muted),54)
+        body.slot(label("Transfer · $transfer\nCamera transfers are postview JPEGs — full-size originals aren't offered by this API.\nReview shows the actual JPEG dimensions.",12,muted),70)
         body.slot(label("Recent shots keeps up to 24 cached JPEGs.\nSave to keep a permanent copy.",13,muted),64)
         val builder = AlertDialog.Builder(this).setTitle("RX10 IV   /   Options").setView(ScrollView(this).apply { addView(body) })
             .setPositiveButton("Done",null)
