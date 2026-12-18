@@ -499,10 +499,11 @@ class MainActivity : Activity() {
         runCamera { c ->
             if (kind == "MovieRec") {
                 // RX10 IV only offers "movie" shoot mode when the physical mode dial is on MOVIE.
-                val candidates = runCatching { c.call("getAvailableShootMode").optJSONArray(1)?.items()?.map { it.toString() } }
-                    .getOrNull().orEmpty()
-                if ("movie" !in candidates) throw IOException("Turn the camera mode dial to MOVIE")
-                if (c.readings()["ShootMode"] != "movie") {
+                val res = runCatching { c.call("getAvailableShootMode") }.getOrNull()
+                val current = res?.optString(0).orEmpty()
+                val candidates = res?.optJSONArray(1)?.items()?.map { it.toString() }.orEmpty()
+                if (current != "movie") {
+                    if ("movie" !in candidates) throw IOException("Turn the camera mode dial to MOVIE")
                     c.call("setShootMode", "movie")
                     if (!c.await({ it["ShootMode"] == "movie" && it["CameraStatus"] == "IDLE" }))
                         throw IOException("Camera did not switch to movie mode")
