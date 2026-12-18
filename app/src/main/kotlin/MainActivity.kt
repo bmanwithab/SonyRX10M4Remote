@@ -30,7 +30,7 @@ class MainActivity : Activity() {
     private var methods = emptySet<String>()
     private var action = ""
     private var lastFailed: String? = null
-    private var remaining = 0
+    @Volatile private var remaining = 0
     private var seconds = 5
     private var reviewFile: File? = null
     private var dimensions = ""
@@ -109,102 +109,199 @@ class MainActivity : Activity() {
         render()
     }
 
-    private fun render() {
-        val wide = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-        val root = panel(wide)
-        root.setOnApplyWindowInsetsListener { v, insets ->
-            val b = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-            v.setPadding(b.left+dp(12), b.top+dp(4), b.right+dp(12), b.bottom+dp(6))
-            insets
-        }
-        val stage = panel()
-        val controls = panel()
-        val bar = panel(true)
-        bar.slot(label("RX10  IV",20),42,100)
-        bar.slot(label(if (reviewing) "REVIEW" else if (camera == null) "REMOTE" else "●  LINKED",11,orange),42,0,1f)
-        bar.slot(button("Options") { options() },44,88)
-        stage.slot(bar,52)
-        finder = Finder(this).apply {
-            review = reviewing
-            grid = prefs.getBoolean("grid", false)
-            setBackgroundColor(Color.BLACK)
-            setImageBitmap(if (review) preview else live)
-            if ("setTouchAFPosition" in methods) focus = { x,y -> command("setTouchAFPosition",x,y) }
-        }
-        stage.slot(finder,0,fill,1f)
-        note = label(status,13,muted)
-        stage.slot(note,44)
-        val c = camera
-        val file = reviewFile
-        if (reviewing && file != null) {
-            val saved = photos.stored(file)
-            controls.slot(label("JPEG    ·    $dimensions",13,muted),36)
-            controls.slot(button(if (saved == null) "↓   Save to phone" else "✓   Open saved photo",true) {
-                if (saved == null) save(file)
-                else runCatching { startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(saved,"image/jpeg")
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }.onFailure { toast("Check Pictures/RX10 IV") }
-            },56,gap=4)
-            controls.slot(button("Back to camera") { closeReview() },50,gap=4)
-        } else if (c == null) {
-            controls.slot(label("Network   ›   Ctrl w/ Smartphone   ›   Connection",13,muted),42)
-            controls.slot(button(if (busy) "Searching…" else "Connect RX10 IV",true,!busy) { connect() },56,gap=4)
-            val row = panel(true)
-            row.slot(button("Wi-Fi settings") { startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) },48,0,1f,4)
-            row.slot(button("Recent shots") { gallery() },48,0,1f,4)
-            controls.slot(row,60)
-        } else {
-            val row = panel(true)
-            for ((title,dir) in listOf("W −" to "out", "T +" to "in")) {
-                row.slot(button(title,enabled = !busy && "actZoom" in methods) { command("actZoom",dir,"1shot") },48,0,1f,3)
+    private var telemetry=emptyMap<String,String>()
+    private var transfer="Camera JPEG"
+    private var focusing=false
+    private fun glyph(kind: String, title:String, active:Boolean=false, enabledNow:Boolean=true, click:()->Unit): View =
+        object:View(this@MainActivity) {
+            val paint=Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color=if(active) orange else white
+                style=Paint.Style.STROKE
+                strokeWidth=1.8f
+                strokeCap=Paint.Cap.ROUND
+                strokeJoin=Paint.Join.ROUND
             }
-            row.slot(button("Tools") { tools() },48,0,1f,3)
-            controls.slot(row,56)
-            val dock = panel(true)
-            val recent = ImageView(this).apply {
-                setImageBitmap(thumb)
-                background = shape(slate)
-                clipToOutline = true
-                scaleType = ImageView.ScaleType.CENTER_CROP
-                contentDescription = "Recent shots"
+            init {
+                contentDescription=title
+                isEnabled=enabledNow
+                alpha=if(enabledNow) 1f else .32f
+                isFocusable=true
+                setOnClickListener { performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY); click() }
+            }
+            override fun onDraw(canvas:Canvas) {
+                canvas.translate(width/2f,height/2f)
+                val scale=resources.displayMetrics.density
+                canvas.scale(scale,scale)
+                fun line(x:Int,y:Int,u:Int,v:Int)=canvas.drawLine(x.toFloat(),y.toFloat(),u.toFloat(),v.toFloat(),paint)
+                when(kind) {
+                    "menu" -> for(i in -1..1) {
+                        val k=if(i==0) 4 else -4
+                        line(-10,i*7,k-3,i*7);line(k+3,i*7,10,i*7)
+                        canvas.drawCircle(k.toFloat(),i*7f,2.5f,paint)
+                    }
+                    "grid" -> for(i in listOf(-4,4)) { line(-10,i,10,i);line(i,-10,i,10) }
+                    "timer" -> {canvas.drawCircle(0f,1f,8.5f,paint);line(-2,-11,2,-11);line(0,1,4,-4);line(7,-6,9,-8)}
+                    "flash" -> {line(3,-11,-7,1);line(-7,1,0,1);line(0,1,-3,11);line(-3,11,7,-1);line(7,-1,0,-1);line(0,-1,3,-11)}
+                    "hist" -> for(i in -3..3) line(i*3,8,i*3,8-listOf(3,7,13,17,8,12,4)[i+3])
+                    "roll" -> {canvas.drawRoundRect(-11f,-9f,11f,9f,2f,2f,paint);line(-10,6,-3,-1);line(-3,-1,1,3);line(1,3,5,0);line(5,0,10,5);canvas.drawCircle(4f,-4f,1.4f,paint)}
+                    "video" -> {paint.color=0xffff534c.toInt();paint.style=Paint.Style.FILL;canvas.drawCircle(0f,0f,10f,paint)}
+                    "back" -> {line(-9,0,9,0);line(-9,0,-1,-8);line(-9,0,-1,8)}
+                }
+            }
+        }
+
+    private fun render() {
+        val wide=resources.configuration.orientation==Configuration.ORIENTATION_LANDSCAPE
+        val root=panel(wide)
+        root.setBackgroundColor(Color.BLACK)
+        root.setOnApplyWindowInsetsListener { v,ins ->
+            val b=ins.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            v.setPadding(b.left,b.top,b.right,b.bottom)
+            ins
+        }
+        val stage=panel()
+        val controls=panel()
+        val connected=camera!=null
+        val idle=connected && !busy && action.isEmpty() && remaining==0
+        val bar=panel(true)
+        val auto=prefs.getBoolean("af",true)
+        fun toggle(key:String) {
+            prefs.edit().putBoolean(key,!prefs.getBoolean(key,false)).apply()
+            render()
+        }
+        fun compact(name:String, enabledNow:Boolean=true, selected:Boolean=false, click:()->Unit) =
+            button(name,false,enabledNow,click).apply {
+                textSize=12f
+                setTextColor(if(selected) orange else white)
+                background=null
+            }
+        val mode=telemetry["ExposureMode"]?.replace("Intelligent Auto","AUTO")?.uppercase() ?: "RX10 IV"
+        bar.slot(label(if(reviewing) "REVIEW" else mode,12,orange).apply { maxLines=1 },44,0,1f)
+        if (!reviewing) {
+            bar.slot(glyph("flash","Flash",telemetry["FlashMode"]?.let{it!="off"}==true,idle && "setFlashMode" in methods){ setting("FlashMode") },44,48)
+            bar.slot(glyph("timer","Self-timer",telemetry["SelfTimer"]?.let{it!="0"}==true,idle && "setSelfTimer" in methods){setting("SelfTimer")},44,48)
+            bar.slot(glyph("grid","Grid",prefs.getBoolean("grid",false)){toggle("grid")},44,48)
+            bar.slot(glyph("hist","Histogram",prefs.getBoolean("hist",false)){toggle("hist")},44,48)
+        }
+        bar.slot(glyph("menu","Settings"){options()},44,50)
+        stage.slot(bar,46)
+        val frame=FrameLayout(this)
+        finder=Finder(this).apply {
+            review=reviewing
+            grid=prefs.getBoolean("grid",false)
+            histogram=prefs.getBoolean("hist",false)
+            locking=focusing
+            setBackgroundColor(Color.BLACK)
+            setImageBitmap(if(review) preview else live)
+            if ("setTouchAFPosition" in methods && idle) focus={x,y->command("setTouchAFPosition",x,y)}
+        }
+        frame.addView(finder,FrameLayout.LayoutParams(fill,fill))
+        if(!reviewing && connected) {
+            val hud=listOfNotNull(telemetry["ShutterSpeed"],telemetry["FNumber"]?.let{"F$it"},
+                telemetry["IsoSpeedRate"]?.let{"ISO $it"},telemetry["SelfTimer"]?.takeIf{it!="0"}?.let{"${it}s"},
+                telemetry["ContShootingMode"]?.uppercase()).joinToString("   ")
+            if (hud.isNotBlank()) frame.addView(label(hud,11).apply {
+                setShadowLayer(5f,0f,1f,Color.BLACK)
+                background=shape(0x88000000.toInt(),5)
+                setPadding(dp(7),dp(3),dp(7),dp(3))
+            },FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM or Gravity.START).apply{leftMargin=dp(10);bottomMargin=dp(6)})
+        }
+        stage.slot(frame,0,fill,1f)
+        note=label(status,12,if(busy || action.isNotBlank()) orange else muted).apply { maxLines=2 }
+        stage.slot(note,if(wide)32 else 40)
+        val file=reviewFile
+        if(reviewing && file!=null) {
+            val saved=photos.stored(file)
+            controls.slot(label("JPEG    $dimensions",13),32)
+            controls.slot(button(if(saved==null) "Save to phone" else "Open saved photo",true){
+                if(saved==null) save(file) else runCatching {
+                    startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(saved,"image/jpeg").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                }.onFailure { toast("Check Pictures/RX10 IV") }
+            },48,gap=8)
+            controls.slot(compact("Back to camera"){closeReview()},46)
+        } else if (!connected) {
+            controls.slot(label("RX10 IV    /    Ctrl w/ Smartphone",13),36)
+            controls.slot(button(if(busy) "Connecting…" else "Connect camera",true,!busy){connect()},52,gap=8)
+            val links=panel(true)
+            links.slot(compact("Wi-Fi settings"){startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))},46,0,1f)
+            links.slot(compact("Recent shots"){gallery()},46,0,1f)
+            controls.slot(links,48)
+        } else {
+            val zoom=panel(true)
+            val canZoom=idle && "actZoom" in methods
+            zoom.slot(compact("W −",canZoom){command("actZoom","out","1shot")},46,54)
+            val pos=telemetry["ZoomInformation"]?.toIntOrNull()
+            zoom.slot(object: View(this@MainActivity){
+                val paint=Paint(Paint.ANTI_ALIAS_FLAG)
+                override fun onDraw(c:Canvas) {
+                    val cy=height/2f
+                    for (i in 0..20) {
+                        val x=dp(4)+(width-dp(8))*i/20f
+                        paint.color=if(i%5==0) white else 0xff777c81.toInt()
+                        paint.strokeWidth=dp(1).toFloat()
+                        val h=dp(if(i%5==0)5 else 2)
+                        c.drawLine(x,cy-h,x,cy+h,paint)
+                    }
+                    if(pos!=null){
+                        paint.color=orange;paint.strokeWidth=dp(3).toFloat()
+                        val x=dp(4)+(width-dp(8))*pos.coerceIn(0,100)/100f
+                        c.drawLine(x,cy-dp(9),x,cy+dp(9),paint)
+                    }
+                }
+            },40,0,1f)
+            zoom.slot(compact("T +",canZoom){command("actZoom","in","1shot")},46,54)
+            controls.slot(zoom,46)
+            val strip=panel(true)
+            val af="actHalfPressShutter" in methods && "cancelHalfPressShutter" in methods
+            strip.slot(compact(if(auto && af)"AF" else "Direct",idle && af,auto && af){
+                menu("Shutter",listOf("AF · Wait for focus lock","Direct · Manual focus")){i->
+                    prefs.edit().putBoolean("af",i==0).apply();render()
+                }
+            },44,0,1f)
+            strip.slot(compact(if(action=="MovieRec") "VIDEO" else "DRIVE",idle && "setContShootingMode" in methods,true){setting("ContShootingMode")},44,0,1f)
+            strip.slot(compact("Fn",idle){tools()},44,0,1f)
+            controls.slot(strip,46)
+            val dock=panel(true)
+            val recent=thumb
+            val roll=if(recent==null) glyph("roll","Recent shots",false,idle){gallery()} else ImageView(this).apply {
+                setImageBitmap(recent);contentDescription="Recent shots";isEnabled=idle
+                scaleType=ImageView.ScaleType.CENTER_CROP;background=shape(slate,12);clipToOutline=true
                 setOnClickListener { gallery() }
             }
-            dock.slot(if (thumb == null) button("Roll") { gallery() } else recent,54,58)
-            val stopping = action.isNotEmpty() || remaining > 0
-            val shutter = label(if (stopping) "STOP" else "",14,dark).apply {
-                background = shape(if (stopping) orange else white,60).apply { setStroke(dp(5),slate) }
-                contentDescription = if (stopping) "Stop" else "Take photo"
-                isEnabled = remaining > 0 || (!busy && (stopping || "actTakePicture" in methods))
-                alpha = if (isEnabled) 1f else .4f
+            dock.slot(roll,48,48)
+            val stopping=action.isNotEmpty() || remaining>0
+            val shutter=FrameLayout(this).apply {
+                contentDescription=if(stopping) "Stop" else "Take photo"
+                background=shape(Color.TRANSPARENT,55).apply{setStroke(dp(3),if(focusing) orange else white)}
+                val side=dp(if(stopping) 32 else 64)
+                addView(View(this@MainActivity).apply {
+                    background=shape(if(stopping) 0xffff504a.toInt() else white,if(stopping) 6 else 48)
+                },FrameLayout.LayoutParams(side,side,Gravity.CENTER))
+                isEnabled=remaining>0 || (!busy && (stopping || "actTakePicture" in methods))
+                alpha=if(isEnabled || focusing) 1f else .38f
                 setOnClickListener {
                     performHapticFeedback(HapticFeedbackConstants.CONFIRM)
                     when {
-                        remaining > 0 -> { remaining = 0; message("Interval stopped"); render() }
+                        remaining>0 -> {remaining=0;message("Interval stopped");render()}
                         action.isNotEmpty() -> stopAction()
                         else -> shoot()
                     }
                 }
             }
-            dock.slot(FrameLayout(this).apply {
-                addView(shutter, FrameLayout.LayoutParams(dp(78),dp(78),Gravity.CENTER))
-            },88,0,1f)
-            dock.slot(button("REC",enabled = !busy && !stopping && "startMovieRec" in methods) {
-                startAction("MovieRec")
-            }.apply { setTextColor(0xffff6961.toInt()) },54,58)
-            controls.slot(dock,96)
+            dock.slot(FrameLayout(this).apply{addView(shutter,FrameLayout.LayoutParams(dp(78),dp(78),Gravity.CENTER))},88,0,1f)
+            dock.slot(glyph("video","Record video",false,idle && "startMovieRec" in methods){startAction("MovieRec")}.apply{background=shape(slate,32)},48,48)
+            controls.slot(dock,96,gap=if(wide)6 else 12)
         }
-        if (wide) {
-            root.slot(stage,fill,0,1f)
-            root.slot(controls,fill,248,gap=5)
-        } else {
-            root.slot(stage,0,fill,1f)
-            root.slot(controls,-2)
-        }
+        if(wide) {root.slot(stage,fill,0,1f);root.slot(controls,fill,204)}
+        else {root.slot(stage,0,fill,1f);root.slot(controls,-2)}
         setContentView(root)
         root.requestApplyInsets()
-        window.decorView.keepScreenOn = c != null
+        window.decorView.keepScreenOn=connected
     }
 
     private fun disconnect() {
+        focusing=false
+        telemetry=emptyMap()
         generation++
         val old = camera
         val stop = action
@@ -233,16 +330,20 @@ class MainActivity : Activity() {
             try {
                 val c = Sony.find(applicationContext)
                 c.connect()
+                val size=runCatching { c.configureTransfer() }.getOrDefault("Camera JPEG")
                 c.baseline()
+                val data=runCatching { c.readings() }.getOrDefault(emptyMap())
                 val stream = if ("startLiveview" in c.available) runCatching { c.call("startLiveview").getString(0) }.getOrNull() else null
                 val apis = c.refresh()
                 handler.post {
                     if (generation != token) return@post
                     camera = c
+                    telemetry=data
+                    transfer=size
                     methods = apis
                     busy = false
                     retry = true
-                    if (!reviewing) message(if (stream == null) "Connected · Live view unavailable" else "Connected · RX10 IV")
+                    if (!reviewing) message(if (stream == null) "Connected · Live view unavailable" else "●  RX10 IV     /     Live")
                     render()
                     if (stream != null) stream(c,stream,token)
                     heartbeat(c,token)
@@ -289,8 +390,10 @@ class MainActivity : Activity() {
             if (!busy) commands.execute {
                 try {
                     val next = c.refresh()
+                    val readings=runCatching { c.readings() }.getOrNull()
                     handler.post {
-                        if (token == generation && next != methods) {
+                        if (token == generation && !busy && (next != methods || (readings!=null && readings!=telemetry))) {
+                            if(readings!=null) telemetry=readings
                             methods = next
                             if (!reviewing) render()
                         }
@@ -353,7 +456,9 @@ class MainActivity : Activity() {
             handler.post {
                 if (token != generation) return@post
                 busy = false
+                focusing=false
                 result.onSuccess { it() }.onFailure {
+                    android.util.Log.w("RX10","Camera operation failed",it)
                     remaining = 0
                     message(if (lastFailed != null) "Transfer failed · Tools → Retry JPEG download" else it.message ?: "Check the camera")
                 }
@@ -367,7 +472,8 @@ class MainActivity : Activity() {
         runCamera { c ->
             c.call(name,*args)
             val apis = c.refresh()
-            return@runCamera { methods = apis; message("Ready") }
+            val data=c.readings()
+            return@runCamera { methods = apis; telemetry=data; message("Ready") }
         }
     }
     private fun startAction(kind: String) {
@@ -389,14 +495,22 @@ class MainActivity : Activity() {
     private fun shoot(bulb: Boolean = false, remoteUrl: String? = null) {
         if (busy || camera == null) return
         val interval = remaining > 0
+        val useAF=remoteUrl==null && !bulb && prefs.getBoolean("af",true) && "actHalfPressShutter" in methods
+        focusing=useAF
+        if (remoteUrl==null) lastFailed=null
         val token = generation
         message(when {
             remoteUrl != null -> "Receiving JPEG…"
+            useAF -> "Focusing…"
             interval -> "Interval · $remaining left"
             else -> "Capturing…"
         })
         runCamera { c ->
-            val url = remoteUrl ?: c.capture(if (bulb) "stopBulbShooting" else "actTakePicture")
+            val url = remoteUrl ?: c.withFocus(useAF,{token==generation && (!interval || remaining>0)}) {
+                if(token!=generation) throw IOException("Capture cancelled")
+                handler.post { if(token==generation){ focusing=false;finder.locking=false;finder.invalidate();message("Capturing…") } }
+                c.capture(if (bulb) "stopBulbShooting" else "actTakePicture")
+            }
             handler.post {
                 if (token == generation) {
                     action = ""
@@ -513,6 +627,7 @@ class MainActivity : Activity() {
                 setOnCheckedChangeListener { _,checked ->
                     prefs.edit().putBoolean(key,checked).apply()
                     finder.grid = prefs.getBoolean("grid",false)
+                    finder.histogram=prefs.getBoolean("hist",false)
                     finder.invalidate()
                 }
             },56)
@@ -520,11 +635,13 @@ class MainActivity : Activity() {
         toggle("auto","Auto-save JPEGs to phone")
         toggle("watch","Watch camera shutter events")
         toggle("grid","Rule of thirds")
+        toggle("hist","Live histogram")
+        body.slot(label("Transfer · $transfer\nReview shows the actual JPEG dimensions.",12,muted),54)
         body.slot(label("Recent shots keeps up to 24 cached JPEGs.\nSave to keep a permanent copy.",13,muted),64)
         val builder = AlertDialog.Builder(this).setTitle("RX10 IV   /   Options").setView(ScrollView(this).apply { addView(body) })
             .setPositiveButton("Done",null)
         if (camera != null || retry) builder.setNeutralButton("Disconnect") { _,_ -> retry = false; disconnect() }
-        builder.show()
+        builder.setOnDismissListener { render() }.show()
     }
 
     private fun menu(title: String, choices: List<String>, select: (Int) -> Unit) {
@@ -532,25 +649,62 @@ class MainActivity : Activity() {
             .setNegativeButton("Cancel",null).show()
     }
 
+    private val settings=linkedMapOf("FlashMode" to "Flash","SelfTimer" to "Self-timer",
+        "ContShootingMode" to "Drive mode","ExposureMode" to "Exposure mode",
+        "ExposureCompensation" to "Exposure compensation","FNumber" to "Aperture",
+        "ShutterSpeed" to "Shutter speed","IsoSpeedRate" to "ISO","WhiteBalance" to "White balance",
+        "FocusMode" to "Focus mode","ShootMode" to "Shooting mode","MovieQuality" to "Movie quality",
+        "PostviewImageSize" to "JPEG transfer size")
+    private fun setting(key:String) {
+        if ("set$key" !in methods) { toast("Select ${settings[key]} on the camera"); return }
+        runCamera { c ->
+            val ev=c.events().firstOrNull { it.optString("type").equals(key,true) }
+            val field=key.replaceFirstChar { it.lowercase() }
+            val candidates=ev?.optJSONArray(field+"Candidates") ?: ev?.optJSONArray("candidate")
+            val current=ev?.optString("current$key",ev.optString(field)).orEmpty()
+            val options=mutableListOf<Pair<String,Any>>()
+            var display=current
+            if (key in listOf("SelfTimer","ContShootingMode","FlashMode") && candidates!=null) {
+                for (item in candidates.items()) options.add((if(key=="SelfTimer") if(item.toString()=="0") "Off" else "$item s" else item.toString()) to item)
+            } else {
+                val data=c.call("getAvailable$key")
+                display=data.optString(0)
+                when(key) {
+                    "ExposureCompensation" -> {
+                        val divisor=if(data.optInt(3)==2) 2.0 else 3.0
+                        for (i in data.getInt(2).coerceAtLeast(-100)..data.getInt(1).coerceAtMost(100))
+                            options.add("%+.1f EV".format(i/divisor) to i)
+                    }
+                    "WhiteBalance" -> {
+                        display=data.getJSONObject(0).optString("whiteBalanceMode")
+                        for (obj in data.getJSONArray(1).items().filterIsInstance<org.json.JSONObject>()) {
+                            val mode=obj.optString("whiteBalanceMode")
+                            if(mode.isNotBlank() && !mode.contains("Color Temperature",true)) options.add(mode to mode)
+                        }
+                    }
+                    else -> data.getJSONArray(1).items().forEach { options.add(it.toString() to it) }
+                }
+            }
+            if(options.isEmpty()) throw IOException("No choices available in this camera mode")
+            return@runCamera {
+                menu(settings[key] ?: key,options.map { (name,v)-> if(v.toString()==display) "✓   $name" else name }) { i->
+                    val v=options[i].second
+                    when(key) {
+                        "ContShootingMode" -> command("set$key",org.json.JSONObject().put("contShootingMode",v))
+                        "WhiteBalance" -> command("set$key",v,false,0)
+                        else -> command("set$key",v)
+                    }
+                }
+            }
+        }
+    }
+
     private fun tools() {
         if (busy || remaining > 0 || action.isNotEmpty()) { toast("Finish the current capture first"); return }
         val choices = linkedMapOf<String, () -> Unit>()
         lastFailed?.let { url -> choices["Retry JPEG download"] = { shoot(remoteUrl = url) } }
-        for ((key,title) in mapOf("PostviewImageSize" to "JPEG transfer size", "ShootMode" to "Shooting mode",
-            "IsoSpeedRate" to "ISO", "FNumber" to "Aperture", "ShutterSpeed" to "Shutter speed",
-            "ExposureCompensation" to "Exposure compensation", "FocusMode" to "Focus mode",
-            "ContShootingMode" to "Drive mode")) {
-            if ("getAvailable$key" !in methods || "set$key" !in methods) continue
-            choices[title] = {
-                runCamera { c ->
-                    val data = c.call("getAvailable$key")
-                    val items = if (key == "ExposureCompensation") (data.getInt(2).coerceAtLeast(-100)..data.getInt(1).coerceAtMost(100)).toList()
-                        else data.getJSONArray(1).items()
-                    return@runCamera {
-                        menu("$title   ·   ${data.get(0)}",items.map { it.toString() }) { i -> command("set$key",items[i]) }
-                    }
-                }
-            }
+        for ((key,title) in settings) {
+            if ("set$key" in methods && "getAvailable$key" in methods) choices[title]={setting(key)}
         }
         if ("actTakePicture" in methods) choices["Interval timer"] = {
             val delays = listOf(1,2,5,10,30,60,120)
@@ -565,7 +719,7 @@ class MainActivity : Activity() {
         if ("startContShooting" in methods) choices["Start burst"] = { startAction("ContShooting") }
         if ("startBulbShooting" in methods) choices["Start bulb exposure"] = { startAction("BulbShooting") }
         if ("cancelTouchAFPosition" in methods) choices["Reset touch focus"] = { command("cancelTouchAFPosition") }
-        if ("stopMovieRec" in methods) choices["Stop video"] = { command("stopMovieRec") }
+        if ("stopMovieRec" in methods && telemetry["CameraStatus"]=="MovieRecording") choices["Stop video"] = { command("stopMovieRec") }
         choices["Available commands"] = {
             AlertDialog.Builder(this).setTitle("DSC-RX10M4").setMessage(methods.sorted().joinToString("\n"))
                 .setPositiveButton("Done",null).show()

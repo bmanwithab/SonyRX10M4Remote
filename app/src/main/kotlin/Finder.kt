@@ -10,6 +10,10 @@ class Finder(context: Context) : ImageView(context) {
     private val pen = Paint(Paint.ANTI_ALIAS_FLAG)
     private val d = resources.displayMetrics.density
     var grid = false
+    var histogram = false
+    var locking = false
+    private val bins=IntArray(48)
+    private var sampled=0L
     var review = false
     var focus: ((Float, Float) -> Unit)? = null
     private var zoom = 1f
@@ -24,8 +28,8 @@ class Finder(context: Context) : ImageView(context) {
         }
     })
     private fun move(x: Float, y: Float) {
-        val w = width * (zoom - 1) / 2
-        val h = height * (zoom - 1) / 2
+        val w = max(0f,(area().width()*zoom-width)/2)
+        val h = max(0f,(area().height()*zoom-height)/2)
         dx = (dx + x).coerceIn(-w, w)
         dy = (dy + y).coerceIn(-h, h)
         invalidate()
@@ -107,6 +111,37 @@ class Finder(context: Context) : ImageView(context) {
             val y = b.top+b.height()*i/3
             c.drawLine(x,b.top,x,b.bottom,pen)
             c.drawLine(b.left,y,b.right,y,pen)
+        }
+        if (locking) {
+            pen.color=0xffffa142.toInt()
+            pen.strokeWidth=2*d
+            val r=28*d
+            for (i in listOf(-1,1)) for(j in listOf(-1,1)) {
+                c.drawLine(cx+i*r,cy+j*r,cx+i*r*.56f,cy+j*r,pen)
+                c.drawLine(cx+i*r,cy+j*r,cx+i*r,cy+j*r*.56f,pen)
+            }
+        }
+        if (histogram) {
+            val bmp=(drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
+            val now=android.os.SystemClock.elapsedRealtime()
+            if (bmp!=null && bmp.config!=Bitmap.Config.HARDWARE && now-sampled>250) {
+                sampled=now
+                bins.fill(0)
+                for (x in 0 until bmp.width step 10) for (y in 0 until bmp.height step 10) {
+                    val rgb=bmp.getPixel(x,y)
+                    val l=(Color.red(rgb)*54+Color.green(rgb)*183+Color.blue(rgb)*19) shr 8
+                    bins[l*bins.size/256]++
+                }
+            }
+            val peak=bins.maxOrNull()?.coerceAtLeast(1) ?: 1
+            val bottom=b.bottom-9*d
+            val left=b.left+10*d
+            pen.style=Paint.Style.FILL
+            pen.color=0x99000000.toInt()
+            c.drawRect(left-3*d,bottom-39*d,left+99*d,bottom+3*d,pen)
+            pen.color=0xddffffff.toInt()
+            bins.forEachIndexed { i,n -> c.drawRect(left+i*2*d,bottom-36*d*n/peak,left+(i+1)*2*d,bottom,pen) }
+            pen.style=Paint.Style.STROKE
         }
         target?.let {
             pen.color = 0xffff8545.toInt()

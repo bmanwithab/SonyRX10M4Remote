@@ -9,7 +9,11 @@ import java.io.*
 import java.util.concurrent.atomic.AtomicInteger
 
 class CameraError(val code: Int, method: String, detail: String) :
-    IOException("$method · $detail ($code)")
+    IOException(when (code) {
+        40400 -> "Shutter failed · Check focus and memory card"
+        40401,40404 -> "$method unavailable in this camera mode"
+        else -> "$method · ${detail.ifBlank { "Camera error" }} ($code)"
+    })
 
 fun JSONArray.items() = List(length()) { get(it) }
 
@@ -79,9 +83,10 @@ class Sony(private val wifi: Network, private val host: String) {
         } finally { c.disconnect() }
     }
 
-    fun call(method: String, vararg args: Any): JSONArray {
+    fun call(method: String, vararg args: Any): JSONArray = rpc(method,"1.0",*args)
+    private fun rpc(method: String, version: String, vararg args: Any): JSONArray {
         val json = JSONObject().put("method", method).put("params", JSONArray(args.toList()))
-            .put("id", id.incrementAndGet()).put("version", "1.0")
+            .put("id", id.incrementAndGet()).put("version",version)
         val timeout = if (method in listOf("actTakePicture","awaitTakePicture","stopBulbShooting")) 75000 else 5500
         val response = JSONObject(read(api, json.toString(), timeout))
         response.optJSONArray("error")?.let { throw CameraError(it.optInt(0), method, it.optString(1)) }
@@ -103,6 +108,55 @@ class Sony(private val wifi: Network, private val host: String) {
         }
     }
 
+    private var eventVersion = "1.3"
+    fun events(): List<JSONObject> {
+        if ("getEvent" !in available) return emptyList()
+        val data = try { rpc("getEvent",eventVersion,false) } catch (e: CameraError) {
+            if (eventVersion != "1.3") throw e
+            eventVersion = "1.1"
+            rpc("getEvent",eventVersion,false)
+        }
+        return data.items().filterIsInstance<JSONObject>()
+    }
+    fun readings(): Map<String,String> {
+        val values = mutableMapOf<String,String>()
+        for (obj in events()) {
+            val type=obj.optString("type")
+            val key=type.replaceFirstChar { it.uppercase() }
+            val value=when(type) {
+                "zoomInformation" -> obj.optString("zoomPosition")
+                else -> obj.optString("current$key",obj.optString(type))
+            }
+            if (value.isNotBlank() && value.length < 45) values[key]=value
+        }
+        return values
+    }
+    fun configureTransfer(): String {
+        if ("setPostviewImageSize" !in available || "getAvailablePostviewImageSize" !in available)
+            return "Camera JPEG"
+        val data=call("getAvailablePostviewImageSize")
+        val original=data.optJSONArray(1)?.items()?.firstOrNull { it.toString().equals("Original",true) }
+        if (original != null && data.optString(0)!=original.toString()) call("setPostviewImageSize",original)
+        return original?.toString() ?: data.optString(0)
+    }
+    fun withFocus(auto: Boolean, active: () -> Boolean, shot: () -> String?): String? {
+        if (!auto || !available.containsAll(listOf("actHalfPressShutter","cancelHalfPressShutter","getEvent")))
+            return shot()
+        val start=android.os.SystemClock.elapsedRealtime()
+        return focusedShot({
+            call("actHalfPressShutter")
+        },{
+            if (!active()) throw IOException("Focus cancelled")
+            if (android.os.SystemClock.elapsedRealtime()-start > 5000) throw IOException("Focus timed out · Check subject distance")
+            Thread.sleep(125)
+            events().firstOrNull { it.optString("type")=="focusStatus" }?.optString("focusStatus")
+        },{
+            runCatching { call("cancelHalfPressShutter") }.onFailure { android.util.Log.w("RX10","Focus release failed",it) }
+        },{
+            if (!active()) throw IOException("Focus cancelled")
+            shot()
+        })
+    }
     private fun recent(): String? {
         if ("getEvent" !in available) return null
         return call("getEvent", false).items().filterIsInstance<JSONObject>()
@@ -116,9 +170,15 @@ class Sony(private val wifi: Network, private val host: String) {
 
     // Never replay a shutter command, even if the reply is lost.
     fun capture(method: String = "actTakePicture"): String? {
-        val result = try { call(method) } catch (e: CameraError) {
-            if (e.code != 40403) throw e
-            call("awaitTakePicture")
+        var request=method
+        var waits=0
+        lateinit var result: JSONArray
+        while (true) {
+            try { result=call(request); break } catch (e: CameraError) {
+                if (e.code != 40403 || ++waits > 6) throw e
+                request="awaitTakePicture"
+                Thread.sleep(300)
+            }
         }
         val urls = result.optJSONArray(0) ?: result
         urls.items().filterIsInstance<String>().firstOrNull { it.startsWith("http://") }?.let {

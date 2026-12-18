@@ -43,4 +43,29 @@ class ProtocolTest {
         shots.mark(null)
         assertEquals("one.jpg",shots.changed("one.jpg"))
     }
+
+    @Test fun waitsForLockAndReleases() {
+        val trace = mutableListOf<String>()
+        val states = listOf("Not Focusing","Focusing","Focused").iterator()
+        focusedShot({trace.add("down")},{states.next().also {trace.add(it)}},{trace.add("up")},{trace.add("shot")})
+        assertEquals(listOf("down","Not Focusing","Focusing","Focused","shot","up"),trace)
+    }
+    @Test fun noExposureOnFailureOrTimeout() {
+        for (state in listOf("Failed","Not Focusing",null)) {
+            var released = false
+            assertThrows(IOException::class.java) {
+                focusedShot({},{state},{released=true},{fail("unfocused shutter")})
+            }
+            assertTrue(released)
+        }
+    }
+    @Test fun lostResponseDoesNotReplay() {
+        var count=0
+        var released=false
+        assertThrows(IOException::class.java) {
+            focusedShot({},{"Focused"},{released=true},{count++; throw IOException()})
+        }
+        assertEquals(1,count)
+        assertTrue(released)
+    }
 }

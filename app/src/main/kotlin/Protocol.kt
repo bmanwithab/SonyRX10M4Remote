@@ -64,3 +64,17 @@ class ShotTracker {
         return url
     }
 }
+
+/** Only the release is retried by the operator. Never send a second exposure. */
+fun <T> focusedShot(press: () -> Unit, status: () -> String?, release: () -> Unit,
+                    expose: () -> T): T {
+    try {
+        press()
+        repeat(24) {
+            val state = status()?.trim()?.lowercase()
+            if (state == "focused" || state == "focused successfully") return expose()
+            if (state?.contains("fail") == true) throw java.io.IOException("No focus lock · Check subject distance")
+        }
+        throw java.io.IOException("No focus lock · Try AF again or select Direct for manual focus")
+    } finally { release() }
+}
