@@ -39,17 +39,23 @@ class Sony(private val wifi: Network, private val host: String) {
                     socket.soTimeout = 1250
                     repeat(3) {
                         socket.send(DatagramPacket(query, query.size, InetAddress.getByName("239.255.255.250"), 1900))
-                        val p = DatagramPacket(ByteArray(8192), 8192)
-                        try { socket.receive(p) } catch (_: SocketTimeoutException) { return@repeat }
-                        val addr = p.address
-                        if (!addr.isSiteLocalAddress && !addr.isLinkLocalAddress) return@repeat
-                        val location = String(p.data, 0, p.length).lines()
-                            .firstOrNull { it.startsWith("location:", true) }?.substringAfter(':')?.trim() ?: return@repeat
-                        val host = addr.hostAddress!!
-                        val camera = Sony(wifi, host)
-                        val xml = camera.read(location)
-                        camera.api = endpoint(host, xml)
-                        return camera
+                        val until = System.currentTimeMillis() + 1250
+                        while (System.currentTimeMillis() < until) {
+                            val p = DatagramPacket(ByteArray(8192), 8192)
+                            socket.soTimeout = (until - System.currentTimeMillis()).toInt().coerceAtLeast(1)
+                            try { socket.receive(p) } catch (_: SocketTimeoutException) { break }
+                            try {
+                                val addr = p.address
+                                if (!addr.isSiteLocalAddress && !addr.isLinkLocalAddress) continue
+                                val location = String(p.data, 0, p.length).lines()
+                                    .firstOrNull { it.startsWith("location:", true) }?.substringAfter(':')?.trim() ?: continue
+                                val host = addr.hostAddress!!
+                                val camera = Sony(wifi, host)
+                                val xml = camera.read(location)
+                                camera.api = endpoint(host, xml)
+                                return camera
+                            } catch (_: Exception) { } // another UPnP device (Roku, media server) — keep listening
+                        }
                     }
                 }
             } finally { lock.release() }

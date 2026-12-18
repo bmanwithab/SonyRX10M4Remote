@@ -94,6 +94,7 @@ class MainActivity : Activity() {
         if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED &&
             checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED)
             requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), 1)
+        retry = prefs.getBoolean("autoConnect", false)
         render()
         updateThumb()
     }
@@ -235,7 +236,7 @@ class MainActivity : Activity() {
             controls.slot(compact("Back to camera"){closeReview()},46)
         } else if (!connected) {
             controls.slot(label("RX10 IV    /    Ctrl w/ Smartphone",13),36)
-            controls.slot(button(if(busy) "Connecting…" else "Connect camera",true,!busy){connect()},52,gap=8)
+            controls.slot(button(if(busy) "Connecting…" else "Connect camera",true,!busy){retry=true; prefs.edit().putBoolean("autoConnect",true).apply(); connect()},52,gap=8)
             val links=panel(true)
             links.slot(compact("Wi-Fi settings"){startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))},46,0,1f)
             links.slot(compact("Recent shots"){gallery()},46,0,1f)
@@ -687,7 +688,11 @@ class MainActivity : Activity() {
         body.slot(label("Recent shots keeps up to 24 cached JPEGs.\nSave to keep a permanent copy.",13,muted),64)
         val builder = AlertDialog.Builder(this).setTitle("RX10 IV   /   Options").setView(ScrollView(this).apply { addView(body) })
             .setPositiveButton("Done",null)
-        if (camera != null || retry) builder.setNeutralButton("Disconnect") { _,_ -> retry = false; disconnect() }
+        if (camera != null || retry) builder.setNeutralButton("Disconnect") { _,_ ->
+            retry = false
+            prefs.edit().putBoolean("autoConnect", false).apply()
+            disconnect()
+        }
         builder.setOnDismissListener { render() }.show()
     }
 
