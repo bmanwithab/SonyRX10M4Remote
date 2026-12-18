@@ -116,7 +116,12 @@ class Sony(private val wifi: Network, private val host: String) {
             eventVersion = "1.1"
             rpc("getEvent",eventVersion,false)
         }
-        return data.items().filterIsInstance<JSONObject>()
+        val list = data.items().filterIsInstance<JSONObject>()
+        // A body-shutter photo is reported in one getEvent reply; record it whoever polls.
+        list.firstOrNull { it.optString("type")=="takePicture" }?.optJSONArray("takePictureUrl")
+            ?.optString(0)?.takeIf { it.startsWith("http://") }
+            ?.let { tracker.changed(it)?.let { url -> pendingShot = url } }
+        return list
     }
     fun readings(): Map<String,String> {
         val values = mutableMapOf<String,String>()
@@ -157,16 +162,14 @@ class Sony(private val wifi: Network, private val host: String) {
             shot()
         })
     }
-    private fun recent(): String? {
-        if ("getEvent" !in available) return null
-        return call("getEvent", false).items().filterIsInstance<JSONObject>()
-            .firstOrNull { it.optString("type") == "takePicture" }
-            ?.optJSONArray("takePictureUrl")?.optString(0)?.takeIf { it.startsWith("http://") }
-    }
-
+    private var pendingShot: String? = null
     private val tracker = ShotTracker()
-    fun baseline() { runCatching { tracker.mark(recent()) } }
-    fun nextPhoto(): String? = tracker.changed(recent())
+    fun baseline() { runCatching { events() }; pendingShot = null }
+    fun nextPhoto(): String? {
+        pendingShot?.let { pendingShot = null; return it }
+        runCatching { events() }
+        return pendingShot.also { pendingShot = null }
+    }
 
     // Never replay a shutter command, even if the reply is lost.
     fun capture(method: String = "actTakePicture"): String? {
