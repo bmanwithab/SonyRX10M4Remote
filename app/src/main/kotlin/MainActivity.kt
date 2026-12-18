@@ -22,6 +22,9 @@ class MainActivity : Activity() {
     private val disk = Executors.newFixedThreadPool(2)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val prefs by lazy { getPreferences(0) }
+    private val version by lazy {
+        runCatching { packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0)).versionName }.getOrNull().orEmpty()
+    }
     private val photos by lazy { Photos(applicationContext) }
     private var camera: Sony? = null
     @Volatile private var generation = 0
@@ -188,7 +191,7 @@ class MainActivity : Activity() {
                 background=null
             }
         val mode=telemetry["ExposureMode"]?.replace("Intelligent Auto","AUTO")?.uppercase() ?: "RX10 IV"
-        bar.slot(label(if(reviewing) "REVIEW" else mode,12,orange).apply { maxLines=1 },44,0,1f)
+        bar.slot(label(if(reviewing && version.isNotEmpty()) "REVIEW · v$version" else if(reviewing) "REVIEW" else mode,12,orange).apply { maxLines=1 },44,0,1f)
         if (!reviewing) {
             bar.slot(glyph("flash","Flash",telemetry["FlashMode"]?.let{it!="off"}==true,idle && "setFlashMode" in methods){ setting("FlashMode") },44,48)
             bar.slot(glyph("timer","Self-timer",telemetry["SelfTimer"]?.let{it!="0"}==true,idle && "setSelfTimer" in methods){setting("SelfTimer")},44,48)
@@ -235,7 +238,7 @@ class MainActivity : Activity() {
             },48,gap=8)
             controls.slot(compact("Back to camera"){closeReview()},46)
         } else if (!connected) {
-            controls.slot(label("RX10 IV    /    Ctrl w/ Smartphone",13),36)
+            controls.slot(label("RX10 IV    /    Ctrl w/ Smartphone" + if(version.isEmpty()) "" else "    ·    v$version",13),36)
             controls.slot(button(if(busy) "Connecting…" else "Connect camera",true,!busy){retry=true; prefs.edit().putBoolean("autoConnect",true).apply(); connect()},52,gap=8)
             val links=panel(true)
             links.slot(compact("Wi-Fi settings"){startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))},46,0,1f)
@@ -358,7 +361,7 @@ class MainActivity : Activity() {
                     methods = apis
                     busy = false
                     retry = true
-                    if (!reviewing) message(if (stream == null) "Connected · Live view unavailable" else "●  RX10 IV     /     Live")
+                    if (!reviewing) message(if (stream == null) "Connected · Live view unavailable" else "●  RX10 IV     /     Live" + if(version.isEmpty()) "" else "   ·  v$version")
                     render()
                     if (stream != null) stream(c,stream,token)
                     heartbeat(c,token)
@@ -686,7 +689,7 @@ class MainActivity : Activity() {
         toggle("hist","Live histogram")
         body.slot(label("Transfer · $transfer\nCamera transfers are postview JPEGs — full-size originals aren't offered by this API.\nReview shows the actual JPEG dimensions.",12,muted),70)
         body.slot(label("Recent shots keeps up to 24 cached JPEGs.\nSave to keep a permanent copy.",13,muted),64)
-        val builder = AlertDialog.Builder(this).setTitle("RX10 IV   /   Options").setView(ScrollView(this).apply { addView(body) })
+        val builder = AlertDialog.Builder(this).setTitle("RX10 IV   /   Options" + if(version.isEmpty()) "" else "  ·  v$version").setView(ScrollView(this).apply { addView(body) })
             .setPositiveButton("Done",null)
         if (camera != null || retry) builder.setNeutralButton("Disconnect") { _,_ ->
             retry = false
