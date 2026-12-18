@@ -17,7 +17,7 @@ class MainActivity : Activity() {
     private val commands = Executors.newSingleThreadExecutor()
     private val video = Executors.newSingleThreadExecutor()
     private val disk = Executors.newFixedThreadPool(2)
-    private val handler = Handler(Looper.getMainLooper())
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val prefs by lazy { getPreferences(0) }
     private val photos by lazy { Photos(applicationContext) }
     private var camera: Sony? = null
@@ -98,7 +98,7 @@ class MainActivity : Activity() {
         super.onStop()
     }
     override fun onDestroy() {
-        handler.removeCallbacksAndMessages(null)
+        mainHandler.removeCallbacksAndMessages(null)
         commands.shutdown()
         disk.shutdown()
         video.shutdownNow()
@@ -335,7 +335,7 @@ class MainActivity : Activity() {
                 val data=runCatching { c.readings() }.getOrDefault(emptyMap())
                 val stream = if ("startLiveview" in c.available) runCatching { c.call("startLiveview").getString(0) }.getOrNull() else null
                 val apis = c.refresh()
-                handler.post {
+                mainHandler.post {
                     if (generation != token) return@post
                     camera = c
                     telemetry=data
@@ -350,7 +350,7 @@ class MainActivity : Activity() {
                     watchShutter(c,token)
                 }
             } catch (e: Exception) {
-                handler.post {
+                mainHandler.post {
                     if (token != generation) return@post
                     busy = false
                     message(e.message ?: "Connection failed")
@@ -362,11 +362,11 @@ class MainActivity : Activity() {
     }
 
     private fun reconnect(token: Int) {
-        handler.postDelayed({ if (generation == token && retry && running && !reviewing) connect() },4000)
+        mainHandler.postDelayed({ if (generation == token && retry && running && !reviewing) connect() },4000)
     }
 
     private fun watchShutter(c: Sony, token: Int) {
-        handler.postDelayed({
+        mainHandler.postDelayed({
             if (token != generation) return@postDelayed
             if (!prefs.getBoolean("watch",false) || "getEvent" !in methods || busy ||
                 remaining > 0 || action.isNotEmpty()) {
@@ -375,7 +375,7 @@ class MainActivity : Activity() {
             }
             commands.execute {
                 val url = runCatching { c.nextPhoto() }.getOrNull()
-                handler.post {
+                mainHandler.post {
                     if (generation != token) return@post
                     if (url != null && !busy) shoot(remoteUrl = url)
                     watchShutter(c,token)
@@ -385,13 +385,13 @@ class MainActivity : Activity() {
     }
 
     private fun heartbeat(c: Sony, token: Int) {
-        handler.postDelayed({
+        mainHandler.postDelayed({
             if (token != generation) return@postDelayed
             if (!busy) commands.execute {
                 try {
                     val next = c.refresh()
                     val readings=runCatching { c.readings() }.getOrNull()
-                    handler.post {
+                    mainHandler.post {
                         if (token == generation && !busy && (next != methods || (readings!=null && readings!=telemetry))) {
                             if(readings!=null) telemetry=readings
                             methods = next
@@ -399,7 +399,7 @@ class MainActivity : Activity() {
                         }
                     }
                 } catch (_: Exception) {
-                    handler.post {
+                    mainHandler.post {
                         if (token == generation) {
                             disconnect()
                             if (!reviewing) message("Link lost · Reconnecting")
@@ -423,7 +423,7 @@ class MainActivity : Activity() {
                             val data = input.frame()
                             if (reviewing || !pending.compareAndSet(false,true)) continue
                             val bitmap = BitmapFactory.decodeByteArray(data,0,data.size)
-                            handler.post {
+                            mainHandler.post {
                                 if (token == generation && !reviewing && bitmap != null) {
                                     live = bitmap
                                     finder.setImageBitmap(bitmap)
@@ -434,7 +434,7 @@ class MainActivity : Activity() {
                     }
                 } finally { link.disconnect() }
             } catch (_: Exception) {
-                handler.post {
+                mainHandler.post {
                     if (generation == token) {
                         live = null
                         if (!reviewing) message("Live view interrupted · Reconnect in Options")
@@ -453,7 +453,7 @@ class MainActivity : Activity() {
         render()
         commands.execute {
             val result = runCatching { job(c) }
-            handler.post {
+            mainHandler.post {
                 if (token != generation) return@post
                 busy = false
                 focusing=false
@@ -508,10 +508,10 @@ class MainActivity : Activity() {
         runCamera { c ->
             val url = remoteUrl ?: c.withFocus(useAF,{token==generation && (!interval || remaining>0)}) {
                 if(token!=generation) throw IOException("Capture cancelled")
-                handler.post { if(token==generation){ focusing=false;finder.locking=false;finder.invalidate();message("Capturing…") } }
+                mainHandler.post { if(token==generation){ focusing=false;finder.locking=false;finder.invalidate();message("Capturing…") } }
                 c.capture(if (bulb) "stopBulbShooting" else "actTakePicture")
             }
-            handler.post {
+            mainHandler.post {
                 if (token == generation) {
                     action = ""
                     lastFailed = url
@@ -520,14 +520,14 @@ class MainActivity : Activity() {
             }
             val file = url?.let {
                 photos.fetch(c,it) { percent ->
-                    handler.post { if (token == generation) message("Receiving JPEG   $percent%") }
+                    mainHandler.post { if (token == generation) message("Receiving JPEG   $percent%") }
                 }
             }
             if (file != null) {
-                handler.post { if (token == generation) lastFailed = null }
+                mainHandler.post { if (token == generation) lastFailed = null }
                 if (prefs.getBoolean("auto",false)) {
                     // Saving and decoding run independently so MediaStore cannot delay review.
-                    handler.post { if (!isDestroyed) save(file) }
+                    mainHandler.post { if (!isDestroyed) save(file) }
                 }
             }
             val bitmap = file?.let { photos.decode(it, if (interval) 256 else 3072) }
@@ -542,7 +542,7 @@ class MainActivity : Activity() {
                     if (remaining == 0) message("Interval finished")
                     else {
                         message("Next in $seconds s   ·   $remaining left")
-                        handler.postDelayed({ if (token == generation && remaining > 0) shoot() },seconds*1000L)
+                        mainHandler.postDelayed({ if (token == generation && remaining > 0) shoot() },seconds*1000L)
                     }
                 }
             }
@@ -552,7 +552,7 @@ class MainActivity : Activity() {
     private fun updateThumb() {
         disk.execute {
             val small = runCatching { photos.list().firstOrNull()?.let { photos.decode(it,192) } }.getOrNull()
-            handler.post { if (!isDestroyed) { thumb = small; if (!reviewing) render() } }
+            mainHandler.post { if (!isDestroyed) { thumb = small; if (!reviewing) render() } }
         }
     }
     private fun showPhoto(file: File, bitmap: Bitmap) {
@@ -576,7 +576,7 @@ class MainActivity : Activity() {
         if (reviewFile == file) message("Saving…")
         disk.execute {
             val result = runCatching { photos.save(file) }
-            handler.post {
+            mainHandler.post {
                 if (isDestroyed) return@post
                 if (result.isFailure) toast("Couldn’t save JPEG. Check phone storage.")
                 if (reviewFile == file) {
@@ -602,7 +602,10 @@ class MainActivity : Activity() {
                     dialog.dismiss()
                     disk.execute {
                         val bitmap = runCatching { photos.decode(file,3072) }.getOrNull()
-                        handler.post { if (bitmap != null && !isDestroyed) showPhoto(file,bitmap) else toast("Photo unavailable") }
+                        mainHandler.post {
+                            if (isDestroyed || isFinishing || !running) return@post
+                            if (bitmap != null) showPhoto(file,bitmap) else toast("Photo unavailable")
+                        }
                     }
                 }
             }
@@ -613,7 +616,7 @@ class MainActivity : Activity() {
             })
             disk.execute {
                 val bitmap = runCatching { photos.decode(file,256) }.getOrNull()
-                handler.post { image.setImageBitmap(bitmap) }
+                mainHandler.post { if (dialog.isShowing && !isDestroyed && !isFinishing) image.setImageBitmap(bitmap) }
             }
         }
     }
