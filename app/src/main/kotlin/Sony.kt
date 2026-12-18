@@ -179,7 +179,11 @@ class Sony(private val wifi: Network, private val host: String) {
     }
     private var pendingShot: String? = null
     private val tracker = ShotTracker()
-    fun baseline() { runCatching { events() }; pendingShot = null }
+    fun baseline() {
+        val list = runCatching { events() }.getOrNull()
+        tracker.mark(list?.let { takePictureUrl(it) })
+        pendingShot = null
+    }
     fun nextPhoto(): String? {
         pendingShot?.let { pendingShot = null; return it }
         // A body-shutter photo is reported in one getEvent reply; record it before it clears.
