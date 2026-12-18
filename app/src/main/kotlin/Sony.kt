@@ -185,6 +185,17 @@ class Sony(private val wifi: Network, private val host: String) {
     }
     private var pendingShot: String? = null
     private val tracker = ShotTracker()
+
+    // Polls getEvent readings until the predicate holds or the timeout passes.
+    fun await(predicate: (Map<String,String>) -> Boolean, timeoutMs: Long = 6000): Boolean {
+        val end = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < end) {
+            val r = runCatching { readings() }.getOrNull()
+            if (r != null && predicate(r)) return true
+            Thread.sleep(200)
+        }
+        return false
+    }
     fun baseline() {
         val list = runCatching { events() }.getOrNull()
         tracker.mark(list?.let { takePictureUrl(it) })

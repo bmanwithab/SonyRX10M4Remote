@@ -497,8 +497,27 @@ class MainActivity : Activity() {
     private fun startAction(kind: String) {
         if ("start$kind" !in methods || action.isNotEmpty()) return
         runCamera { c ->
+            if (kind == "MovieRec") {
+                // RX10 IV only offers "movie" shoot mode when the physical mode dial is on MOVIE.
+                val candidates = runCatching { c.call("getAvailableShootMode").optJSONArray(1)?.items()?.map { it.toString() } }
+                    .getOrNull().orEmpty()
+                if ("movie" !in candidates) throw IOException("Turn the camera mode dial to MOVIE")
+                if (c.readings()["ShootMode"] != "movie") {
+                    c.call("setShootMode", "movie")
+                    if (!c.await({ it["ShootMode"] == "movie" && it["CameraStatus"] == "IDLE" }))
+                        throw IOException("Camera did not switch to movie mode")
+                }
+            }
             c.call("start$kind")
-            return@runCamera { action = kind; message("●  $kind active   ·   Tap STOP to finish") }
+            if (kind == "MovieRec") runCatching { c.await({ it["CameraStatus"] == "MovieRecording" }, 6000) }
+            val apis = runCatching { c.refresh() }.getOrNull() ?: methods
+            val data = runCatching { c.readings() }.getOrNull() ?: telemetry
+            return@runCamera {
+                action = kind
+                methods = apis
+                telemetry = data
+                message(if (kind == "MovieRec") "●  Recording video   ·   Tap STOP to finish" else "●  $kind active   ·   Tap STOP to finish")
+            }
         }
     }
     private fun stopAction() {
@@ -506,7 +525,10 @@ class MainActivity : Activity() {
         if (kind == "BulbShooting") shoot(true)
         else runCamera { c ->
             c.call("stop$kind")
-            return@runCamera { action = ""; message("Stopped") }
+            if (kind == "MovieRec") runCatching { c.await({ it["CameraStatus"] == "IDLE" }, 12000) }
+            val apis = runCatching { c.refresh() }.getOrNull() ?: methods
+            val data = runCatching { c.readings() }.getOrNull() ?: telemetry
+            return@runCamera { action = ""; methods = apis; telemetry = data; message("Stopped") }
         }
     }
 
