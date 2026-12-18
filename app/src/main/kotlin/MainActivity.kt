@@ -35,6 +35,10 @@ class MainActivity : Activity() {
     private var status = "Camera offline"
     private var methods = emptySet<String>()
     private var action = ""
+    private var zoomHold = ""
+    private var zoomTween = false
+    private var zoomPos = -1
+    private var zoomBar: View? = null
     private var lastFailed: String? = null
     @Volatile private var remaining = 0
     private var seconds = 5
@@ -166,6 +170,7 @@ class MainActivity : Activity() {
         }
 
     private fun render() {
+        if (zoomHold.isEmpty() && !zoomTween) zoomPos = -1
         val wide=resources.configuration.orientation==Configuration.ORIENTATION_LANDSCAPE
         val root=panel(wide)
         root.setBackgroundColor(Color.BLACK)
@@ -247,9 +252,33 @@ class MainActivity : Activity() {
         } else {
             val zoom=panel(true)
             val canZoom=idle && "actZoom" in methods
-            zoom.slot(compact("W −",canZoom){command("actZoom","out","1shot")},46,54)
-            val pos=telemetry["ZoomInformation"]?.toIntOrNull()
-            zoom.slot(object: View(this@MainActivity){
+            fun zoomButton(label:String, dir:String): View {
+                val b=compact(label,canZoom){ command("actZoom",dir,"1shot") }
+                var holdRunnable: Runnable? = null
+                b.setOnTouchListener { v, ev ->
+                    when (ev.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> {
+                            v.isPressed = true
+                            val r = Runnable { if (b.isAttachedToWindow) beginZoomHold(dir) }
+                            holdRunnable = r
+                            mainHandler.postDelayed(r, 200)
+                            true
+                        }
+                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                            v.isPressed = false
+                            holdRunnable?.let { mainHandler.removeCallbacks(it) }
+                            holdRunnable = null
+                            if (zoomHold == dir) endZoomHold(dir)
+                            else if (ev.actionMasked == MotionEvent.ACTION_UP) v.performClick()
+                            true
+                        }
+                        else -> false
+                    }
+                }
+                return b
+            }
+            zoom.slot(zoomButton("W −","out"),46,54)
+            val zebra=object: View(this@MainActivity){
                 val paint=Paint(Paint.ANTI_ALIAS_FLAG)
                 override fun onDraw(c:Canvas) {
                     val cy=height/2f
@@ -260,14 +289,31 @@ class MainActivity : Activity() {
                         val h=dp(if(i%5==0)5 else 2)
                         c.drawLine(x,cy-h,x,cy+h,paint)
                     }
+                    val pos=if(zoomPos>=0) zoomPos else telemetry["ZoomInformation"]?.toIntOrNull()
                     if(pos!=null){
                         paint.color=orange;paint.strokeWidth=dp(3).toFloat()
                         val x=dp(4)+(width-dp(8))*pos.coerceIn(0,100)/100f
                         c.drawLine(x,cy-dp(9),x,cy+dp(9),paint)
                     }
                 }
-            },40,0,1f)
-            zoom.slot(compact("T +",canZoom){command("actZoom","in","1shot")},46,54)
+                override fun onTouchEvent(event: MotionEvent): Boolean {
+                    when (event.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> return true
+                        MotionEvent.ACTION_UP -> {
+                            performClick()
+                            val w=(width-dp(8)).coerceAtLeast(1)
+                            val target=(((event.x-dp(4))/w)*100).let { kotlin.math.round(it).toInt() }.coerceIn(0,100)
+                            zoomTo(target)
+                            return true
+                        }
+                    }
+                    return super.onTouchEvent(event)
+                }
+                override fun performClick(): Boolean { super.performClick(); return true }
+            }.apply { contentDescription="Zoom"; isClickable=true }
+            zoomBar=zebra
+            zoom.slot(zebra,40,0,1f)
+            zoom.slot(zoomButton("T +","in"),46,54)
             controls.slot(zoom,46)
             val strip=panel(true)
             val af="actHalfPressShutter" in methods && "cancelHalfPressShutter" in methods
@@ -411,7 +457,13 @@ class MainActivity : Activity() {
                     val readings=runCatching { c.readings() }.getOrNull()
                     mainHandler.post {
                         if (token == generation && !busy && (next != methods || (readings!=null && readings!=telemetry))) {
-                            if(readings!=null) telemetry=readings
+                            if (readings != null) {
+                                telemetry = readings
+                                if (zoomHold.isNotEmpty() || zoomTween) {
+                                    readings["ZoomInformation"]?.toIntOrNull()?.let { zoomPos = it }
+                                    zoomBar?.invalidate()
+                                }
+                            }
                             methods = next
                             // Mirror a movie started/stopped with the camera's own MOVIE button.
                             val cs = readings?.get("CameraStatus").orEmpty()
@@ -422,7 +474,7 @@ class MainActivity : Activity() {
                                 action = ""
                                 message("Stopped")
                             }
-                            if (!reviewing) render()
+                            if (!reviewing && zoomHold.isEmpty() && !zoomTween) render()
                         }
                     }
                 } catch (_: Exception) {
@@ -501,6 +553,84 @@ class MainActivity : Activity() {
             val apis = c.refresh()
             val data=c.readings()
             return@runCamera { methods = apis; telemetry=data; message("Ready") }
+        }
+    }
+
+    // Taps are a single 1shot step; holding drives the zoom motor until release.
+    private fun beginZoomHold(dir: String) {
+        val c = camera ?: return
+        if (busy || action.isNotEmpty() || remaining > 0 || zoomTween || zoomHold.isNotEmpty() || "actZoom" !in methods) return
+        zoomHold = dir
+        zoomPos = telemetry["ZoomInformation"]?.toIntOrNull() ?: zoomPos
+        commands.execute { runCatching { c.call("actZoom", dir, "start") } }
+    }
+    private fun endZoomHold(dir: String) {
+        if (zoomHold != dir) return
+        val c = camera ?: return
+        zoomHold = ""
+        commands.execute {
+            runCatching { c.call("actZoom", dir, "stop") }
+            val data = runCatching { c.readings() }.getOrNull()
+            val apis = runCatching { c.refresh() }.getOrNull()
+            mainHandler.post {
+                zoomPos = -1
+                if (isDestroyed) return@post
+                if (data != null) telemetry = data
+                if (apis != null) methods = apis
+                if (!reviewing) render()
+            }
+        }
+    }
+    // Tapping the zoom scale steps the lens to the nearest reachable position.
+    private fun zoomTo(target: Int) {
+        val c = camera ?: return
+        if (busy || action.isNotEmpty() || remaining > 0 || zoomTween || zoomHold.isNotEmpty() || "actZoom" !in methods) return
+        zoomTween = true
+        busy = true
+        zoomPos = telemetry["ZoomInformation"]?.toIntOrNull() ?: zoomPos
+        message("Zooming…")
+        render()
+        commands.execute {
+            try {
+                val end = System.currentTimeMillis() + 10000
+                fun position(): Int? = runCatching { c.readings() }.getOrNull()?.get("ZoomInformation")?.toIntOrNull()
+                fun step(dir: String): Int? {
+                    runCatching { c.call("actZoom", dir, "1shot") }
+                    Thread.sleep(350)
+                    return position()
+                }
+                var pos = position() ?: zoomPos
+                var bestDiff = kotlin.math.abs(target - pos)
+                while (System.currentTimeMillis() < end && bestDiff > 4) {
+                    zoomPos = pos
+                    mainHandler.post { zoomBar?.invalidate() }
+                    val diff = target - pos
+                    val dir = if (diff > 0) "in" else "out"
+                    val after = step(dir) ?: break
+                    zoomPos = after
+                    mainHandler.post { zoomBar?.invalidate() }
+                    val afterDiff = kotlin.math.abs(target - after)
+                    if (afterDiff <= 4) break
+                    if ((target - after > 0) != (diff > 0)) {
+                        // Passed the target: keep the step only if it landed closer, else step back.
+                        if (afterDiff > bestDiff) step(if (dir == "in") "out" else "in")
+                        break
+                    }
+                    bestDiff = afterDiff
+                    pos = after
+                }
+            } finally { }
+            val data = runCatching { c.readings() }.getOrNull()
+            val apis = runCatching { c.refresh() }.getOrNull()
+            mainHandler.post {
+                zoomTween = false
+                busy = false
+                zoomPos = -1
+                if (isDestroyed) return@post
+                if (data != null) telemetry = data
+                if (apis != null) methods = apis
+                if (!reviewing) { message("Ready"); render() }
+            }
         }
     }
     private fun startAction(kind: String) {
