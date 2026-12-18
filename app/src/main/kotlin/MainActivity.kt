@@ -413,6 +413,15 @@ class MainActivity : Activity() {
                         if (token == generation && !busy && (next != methods || (readings!=null && readings!=telemetry))) {
                             if(readings!=null) telemetry=readings
                             methods = next
+                            // Mirror a movie started/stopped with the camera's own MOVIE button.
+                            val cs = readings?.get("CameraStatus").orEmpty()
+                            if ((cs == "MovieWaitRecStart" || cs == "MovieRecording") && action.isEmpty()) {
+                                action = "MovieRec"
+                                message("●  Recording video   ·   Tap STOP to finish")
+                            } else if (action == "MovieRec" && (cs == "IDLE" || cs == "MovieSaving")) {
+                                action = ""
+                                message("Stopped")
+                            }
                             if (!reviewing) render()
                         }
                     }
