@@ -1,92 +1,26 @@
-# Sony RX10M3 Remote Control App
+# RX10 IV Remote
 
-An Android app to remotely control the Sony RX10M3 camera using Sony’s deprecated Camera Remote API.
+Android 14+ native Kotlin remote for the Sony DSC-RX10M4. This is an experimental independent client for Sony’s older Scalar Web API. Firmware support must be checked on the camera.
 
----
+## First connection
 
-## Features
+1. In shooting mode open Network → Ctrl w/ Smartphone, turn it on and select Connection. Display the SSID and password on the camera.
+2. Join the camera’s DIRECT network in Android Wi-Fi settings. Stay connected if Android reports no internet. Close other Sony remote apps.
+3. Open RX10 IV Remote and tap **Connect RX10 IV**. Discovery requires a Sony camera service advertising RX10M4 or RX10 IV in its model or friendly name. The app uses HTTP on the camera Wi-Fi network. Use a trusted network.
+4. In still mode tap the shutter. The app opens the returned JPEG automatically. Double-tap or pinch to inspect it. Tap **Save to phone** to copy the received bytes to Pictures/RX10 IV, or enable **Options → Auto-save JPEGs to phone**.
+5. **Back to camera** returns to shooting. The thumbnail opens up to 24 recent temporary JPEGs. Android can reclaim cached files. Save anything important.
 
-- Capture photos including bulb and burst modes  
-- Video recording control  
-- Intervalometer with configurable intervals and shot counts  
-- Live view preview from the camera  
-- Connection status and mode indicators  
-- Basic UI designed for Android 10+ devices  
+## Transfer and shooting notes
 
----
+- Under Tools, check **JPEG transfer size** if offered. A smaller size speeds up review. Choose Original before shooting for the largest camera-supplied JPEG when supported. Saving a smaller preview does not retrieve an original. RAW and SD card browsing are not implemented.
+- **Watch camera shutter events** polls while connected in the foreground. It depends on the camera publishing a new takePicture URL. It can miss rapid sequences and repeated URLs. Default off.
+- The app never retries a shutter on a missing URL. Check the camera card before shooting again. If a JPEG download fails while connected, choose **Tools → Retry JPEG download**.
+- Zoom, tap focus, recording, burst, bulb and exposure options depend on the current camera API list and dial mode. Select the appropriate shooting mode first. Use STOP before leaving the app. Check the camera after any connection loss.
+- Interval timing is a pause after each transfer. Enable auto-save for longer sequences. Keep the app in the foreground. Leaving it cancels intervals and attempts to stop app-started recordings or exposures.
+- To diagnose compatibility, record Tools → Available commands, firmware version, transfer size and any displayed error. Test still capture, review, saving, Wi-Fi loss, camera shutter events and rotation on real hardware.
 
-## Disclaimer
+## Build
 
-**This app is developed solely for my personal use.** Once I’m satisfied with its functionality, I plan to stop active development.  
-I have no intention to maintain or officially support this app for others, but I’m happy to make it publicly available for anyone interested.
+Use JDK 17, Android SDK 36 and build tools 35.0.0. Run `./gradlew testDebugUnitTest assembleDebug`. The debug APK is in app/build/outputs/apk/debug. Debug signing keys vary between build machines, so separate builds may require uninstalling a previous test build. Save cached images first.
 
----
-
-## Development Environment
-
-- Tested on Android 10 (API 29) device  
-- Project configured for:  
-  - Compile SDK: 33  
-  - Min SDK: 29  
-  - Target SDK: 33  
-  - Java/Kotlin compatibility: Java 17 / Kotlin JVM 17  
-- Built with Android Studio Meerkat Feature Drop (2024)  
-- ViewBinding enabled for easier UI coding  
-
----
-
-## Getting Started
-
-### Prerequisites
-
-- Android device with Wi-Fi support  
-- Android Studio Meerkat Feature Drop (2024) or later  
-- Basic familiarity with Android app installation via USB or adb  
-
-### Build & Run
-
--> From the APK:
-1. Enable “Install unknown apps” for your device.
-2. Download the APK.
-3. Tap to install.
-4. Open the app and grant camera permissions.
-
--> From the source code:
-1. Clone the repository:
-
-   ```bash
-   git clone https://github.com/RealMadScientist/SonyRX10M3Remote.git
-   ```
-
-2. Open the project in Android Studio.  
-3. Connect your Android device or use an emulator with API 29+.  
-4. Build and run the app via Android Studio’s Run configuration.
-
----
-
-### How to Use:
-
-1. Set your camera to manual "M" mode, and open the Smart Remote Control app in Menu -> Application -> Application List -> Smart Remote Control. This should display a QR code for connection to the camera's wifi.
-2. Open the app on your android device and press "connect to camera". Scan the QR code on your camera and select the wifi network when it shows up.
-3. Wait for the software to initialise (the live view will display when this is complete).
-4. Use the app to capture photos how you would like, or use the gallery to browse/download images.
-
-## Notes
-
-- Uses Sony’s deprecated Camera Remote API — some features may not work on all camera firmware versions.  
-- Intervalometer and burst capture features are fully functional.
-- Gallery and file transfer have been implemented, but are buggy and incomplete.
-- Developed with minimal UI to focus on core camera control functionality.
-- Likely littered with bugs that haven't been tested/I wasn't bothered to deal with. E.g, connection to camera only works properly if it's set to manual mode from the start.
-
----
-
-## License
-
-MIT License — see [LICENSE](LICENSE) for details.
-
----
-
-## Contact
-
-I won't be actively maintaining this app in any way. If you have a problem, feel free to create a GitHub issue on the off chance that someone has a solution, but more than likely it's just a bug that I never got around to dealing with after it started working sufficiently for me.
+Derived from [RealMadScientist/SonyRX10M3Remote](https://github.com/RealMadScientist/SonyRX10M3Remote). See LICENSE for MIT terms.

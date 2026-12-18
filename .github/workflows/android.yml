@@ -1,0 +1,28 @@
+name: RX10 IV Android
+on:
+  push:
+    branches: [development, main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - run: sdkmanager "platforms;android-36" "build-tools;35.0.0"
+      - run: bash gradlew testDebugUnitTest assembleDebug
+      - name: Name the APK
+        run: |
+          version=$(sed -n 's/.*versionName = "\(.*\)"/\1/p' app/build.gradle.kts)
+          cp app/build/outputs/apk/debug/app-debug.apk "SonyRX10M4Remote-v$version.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RX10-IV-Android
+          path: SonyRX10M4Remote-v*.apk
+          if-no-files-found: error

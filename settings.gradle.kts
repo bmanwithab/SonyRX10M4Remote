@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "SonyRX10M3Remote"
+rootProject.name = "SonyRX10M4Remote"
 include(":app")
