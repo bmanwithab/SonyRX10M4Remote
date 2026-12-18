@@ -108,6 +108,24 @@ class Sony(private val wifi: Network, private val host: String) {
         }
     }
 
+    private fun eventObjects(items: List<Any?>): List<JSONObject> = items.flatMap { el ->
+        when (el) {
+            is JSONObject -> listOf(el)
+            is JSONArray -> el.items().filterIsInstance<JSONObject>()
+            else -> emptyList()
+        }
+    }
+
+    private fun takePictureUrl(list: List<JSONObject>): String? =
+        list.firstOrNull { it.optString("type")=="takePicture" }?.optJSONArray("takePictureUrl")
+            ?.optString(0)?.takeIf { it.startsWith("http://") }
+
+    private fun recordShot(list: List<JSONObject>) {
+        takePictureUrl(list)?.let { url ->
+            tracker.changed(url)?.let { pendingShot = it }
+        }
+    }
+
     private var eventVersion = "1.3"
     fun events(): List<JSONObject> {
         if ("getEvent" !in available) return emptyList()
@@ -116,11 +134,8 @@ class Sony(private val wifi: Network, private val host: String) {
             eventVersion = "1.1"
             rpc("getEvent",eventVersion,false)
         }
-        val list = data.items().filterIsInstance<JSONObject>()
-        // A body-shutter photo is reported in one getEvent reply; record it whoever polls.
-        list.firstOrNull { it.optString("type")=="takePicture" }?.optJSONArray("takePictureUrl")
-            ?.optString(0)?.takeIf { it.startsWith("http://") }
-            ?.let { tracker.changed(it)?.let { url -> pendingShot = url } }
+        val list = eventObjects(data.items())
+        recordShot(list)
         return list
     }
     fun readings(): Map<String,String> {
@@ -167,7 +182,8 @@ class Sony(private val wifi: Network, private val host: String) {
     fun baseline() { runCatching { events() }; pendingShot = null }
     fun nextPhoto(): String? {
         pendingShot?.let { pendingShot = null; return it }
-        runCatching { events() }
+        // A body-shutter photo is reported in one getEvent reply; record it before it clears.
+        runCatching { recordShot(eventObjects(call("getEvent", false).items())) }
         return pendingShot.also { pendingShot = null }
     }
 
